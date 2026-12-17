@@ -634,3 +634,226 @@ return result              # 在副本上加"展开后的参数"，原 raw 不�
 - `dict(raw)` 要求 `raw` 是映射或键值对序列，传普通列表 `[1,2,3]` 会 `ValueError/TypeError`；
 - `raw.copy()`、`{**raw}`、`dict(raw)` 都是**浅拷贝**，只有 `copy.deepcopy` 才是深拷贝；
 - 对 dict 子类调用 `dict(raw)` 会得到**普通 dict**，丢失子类类型（需要保留用 `copy.copy`）。
+
+### 1.9 函数"返回一个 class"到底返回什么
+
+```python
+def load_all(self, payload: dict) -> OpResult:
+    ret = self.load_hardware(payload)
+    if not ret.result:
+        return ret
+    ret = self.load_software(payload)
+    if not ret.result:
+        return ret
+    return self.load_register_config(self.metric)
+```
+
+**关键：`-> OpResult` 表示"返回一个 `OpResult` 的实例（对象）"，不是返回 `OpResult` 这个类本身。**
+
+#### 1.9.1 两种完全不同的"返回类"
+
+```python
+class OpResult:
+    def __init__(self, result): self.result = result
+
+# A. 返回"实例"（绝大多数情况）
+def make() -> OpResult:
+    return OpResult(result=True)      # ← 调用构造，得到对象
+
+# B. 返回"类对象"本身（少见，工厂/注册用）
+def get_class() -> type[OpResult]:
+    return OpResult                   # ← 不加括号，返回类
+```
+
+| 写法 | 返回什么 | 用起来 |
+|---|---|---|
+| `return OpResult(...)` | **实例对象** | `obj.result` ✅ |
+| `return OpResult` | **类对象** | `obj.result` ❌（类上没有实例属性）|
+
+```python
+r = make()
+isinstance(r, OpResult)      # True
+r is OpResult                # False（实例 ≠ 类）
+
+cls = get_class()
+isinstance(cls, type)        # True
+cls is OpResult              # True
+```
+
+**本函数属于 A 类**：`load_hardware/load_software/load_register_config` 返回的都是 `OpResult` 的实例，`ret` 拿到的就是对象，所以能 `ret.result`；`return ret` 返回的也是那个**实例对象**。
+
+#### 1.9.2 返回实例时，"返回"的到底是什么
+
+1. **一个对象引用**：`return ret` 把 `ret` 指向的对象交给调用方；Python **不复制**对象，调用方和 `ret` 指向**同一个对象**；
+2. 该对象由 `OpResult(...)` 构造产生，带有 `result / value / info` 等属性；
+3. 返回类型注解 `-> OpResult` 只是"声明它会返回这种类型"，**不负责创建对象**（对象是方法内部创建/返回的）。
+
+```python
+def load_all(...) -> OpResult:
+    ret = self.load_hardware(payload)   # ret: OpResult 实例
+    if not ret.result:                  # 访问实例属性
+        return ret                      # 原样返回该实例
+    ...
+    return self.load_register_config(self.metric)   # 也是返回实例
+```
+
+调用方拿到后同样能：
+
+```python
+res = driver.load_all(payload)
+if not res.result:
+    print(res.info.cn)
+```
+
+#### 1.9.3 关于 `OpResult` 是泛型
+
+`OpResult` 是 `Generic[T]`（见 1.5）：
+
+- `-> OpResult` 是**省略类型参数**的写法，等价 `OpResult[Any]`，即 `value` 类型不做精确要求；
+- 想更精确可写 `-> OpResult[dict]`、`-> OpResult[list]` 等；
+- 无论写不写 `[T]`，运行时返回的都是 `OpResult` 实例。
+
+#### 1.9.4 易错点
+
+- **把 `-> OpResult` 理解为"返回类"**：公告的意思是"返回 `OpResult` 类型的对象（实例）"；
+- **`return OpResult`（漏括号）**：返回类对象，调用方 `res.result` 会 `AttributeError`；
+- **以为返回时会复制对象**：返回的是引用，同一对象被多方持有，改一处会影响其他持有者；
+- **注解不等于构造**：`-> OpResult` 不会自动创建实例，必须函数体里真的 `return` 实例；
+- 若确实要"返回类"，类型注解应写成 `-> type[OpResult]`，语义才准确。
+
+### 1.10 `boards: List[BoardConfig] = []` 怎么理解
+
+```python
+from typing import List
+
+boards: List[BoardConfig] = []
+```
+
+#### 1.10.1 这行在说什么
+
+- `boards`：**变量/字段名**；
+- `: List[BoardConfig]`：**类型注解**——"这是一个列表，元素类型是 `BoardConfig`"；
+- `= []`：**默认值**，一个空列表。
+
+合起来：**声明了一个 `boards`，期望它装"若干个 `BoardConfig` 对象"，默认是空列表。**
+
+#### 1.10.2 `List[BoardConfig]` 的含义
+
+- `List` 是 `typing` 里的**列表类型**（等价于内置 `list`）；
+- `[BoardConfig]` 是**元素类型参数**：列表里每个元素应是一个 **`BoardConfig` 的实例**；
+- 它是**泛型容器类型**："外层是 list，内层元素是 BoardConfig"。
+
+```python
+boards: List[BoardConfig] = [
+    BoardConfig(...),      # 元素是 BoardConfig 实例
+    BoardConfig(...),
+]
+boards.append(BoardConfig(...))   # 继续加实例
+```
+
+注意：
+
+- **元素是"实例"，不是类本身**。若真想装类对象，注解应写 `list[type[BoardConfig]]`；
+- 和 `list[int]`、`dict[str, int]` 一样，只是"容器 + 元素类型"的描述；
+- **运行时只是 `list`，不校验元素类型**：`boards.append("字符串")` 也能跑，类型检查器才会报错。
+
+#### 1.10.3 `List` vs `list`
+
+| 写法 | 说明 |
+|---|---|
+| `typing.List[BoardConfig]` | 老写法（3.5+ 需要），从 `typing` 导入 |
+| `list[BoardConfig]` | 新写法（**3.9+** 内置泛型），更推荐 |
+
+```python
+from typing import List
+boards: List[BoardConfig] = []      # 旧
+boards: list[BoardConfig] = []      # 新（3.9+）
+```
+
+运行时要判断类型，用真实的类：`isinstance(boards, list)`，不要用 `List[...]`。
+
+#### 1.10.4 它是"数组"吗
+
+Python 没有 C 那种固定长度数组，`list` 是**动态列表**，可随意 `append/insert/remove`，会自动扩容。需要真正的数值数组时才用 `array` 模块或 `numpy.ndarray`；一般业务里说的"数组"就是 `list`。
+
+#### 1.10.5 重要陷阱：`= []` 是可变的默认值
+
+如果这行在 **dataclass** 或**类属性**里，`= []` 会让**多个实例共享同一个列表**：
+
+```python
+@dataclass
+class Config:
+    boards: List[BoardConfig] = []      # ❌ 所有 Config 实例共用同一个 list
+
+a, b = Config(), Config()
+a.boards.append(x)
+print(b.boards)                         # 也有 x！
+```
+
+正确写法（dataclass）：
+
+```python
+from dataclasses import dataclass, field
+
+@dataclass
+class Config:
+    boards: List[BoardConfig] = field(default_factory=list)   # ✅ 每个实例独立
+```
+
+详见 14.4.1。普通类同理，建议在 `__init__` 里 `self.boards = []`。
+
+#### 1.10.6 常见嵌套写法
+
+```python
+List[List[int]]                     # 二维列表
+Dict[str, List[BoardConfig]]        # 字符串 → BoardConfig 列表
+Optional[List[BoardConfig]]         # 列表或 None
+list[BoardConfig] | None            # 同上（3.10+）
+```
+
+#### 1.10.7 易错点
+
+- **以为注解会创建/校验列表**：它只描述类型，`= []` 才是真正创建空列表；
+- **以为 `List` 能 `isinstance`**：运行时用 `list`；
+- **`= []` 共享可变默认值**：dataclass/类属性用 `field(default_factory=list)` 或 `__init__` 里新建；
+- **元素类型不强制**：列表里混入别的类型运行时也不报错；
+- 元素是**实例**不是类，别把 `BoardConfig` 类对象塞进去还当实例用。
+
+#### 1.6.7 例：`Optional[StubProfile]` 是什么类型
+
+```python
+stub_profile: Optional[StubProfile] = None
+```
+
+**它就是"`StubProfile 实例` 或 `None`"二选一的类型表达式**：
+
+```python
+Optional[StubProfile] == Union[StubProfile, None] == StubProfile | None
+```
+
+- 类型含义：这个位置的值，**要么是一个 `StubProfile` 对象，要么是 `None`**；
+- 它是 `typing` 的**联合别名对象**，**不是类**：
+
+```python
+import typing
+typing.get_origin(Optional[StubProfile])   # typing.Union
+typing.get_args(Optional[StubProfile])     # (StubProfile, NoneType)
+
+isinstance(x, Optional[StubProfile])   # ❌ TypeError
+Optional[StubProfile]()                # ❌ TypeError
+```
+
+运行时判断只能这样写：
+
+```python
+if x is None: ...
+if isinstance(x, StubProfile): ...
+isinstance(x, (StubProfile, type(None)))   # 等价于"StubProfile 实例或 None"
+```
+
+- 它**不表示"可选参数可省略"**，只表示"允许是 None"；
+- 是否有默认值由 `= None` 决定，`Optional` 本身不管；
+- 运行时**不校验**：`stub_profile = "字符串"` 也能赋，类型检查器才会报错；
+- 所以 `Optional[StubProfile] = None` 是"**字段类型允许 StubProfile 或 None，初始默认 None**"。
+
+---
