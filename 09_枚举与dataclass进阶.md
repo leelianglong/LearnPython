@@ -239,3 +239,60 @@ class StubProfile:
 - **字段顺序**：有默认值的字段不能排在无默认值字段前面。
 
 ---
+
+## 15. `IntEnum`：为什么继承 `enum.IntEnum`
+
+```python
+class StdfField(enum.IntEnum):
+    WCR_WAFR_SIZ = 0
+    MIR_LOT_ID = 208
+    SDR_EXTR_ID = 519
+    ...
+```
+
+### 15.1 一句话
+
+继承 `enum.IntEnum` 就是为了让枚举成员**“同时是整数”**：既能当命名常量用，又能像 `int` 一样比较/运算/传参。
+
+### 15.2 `Enum` vs `IntEnum`
+
+- `class X(enum.Enum)`：普通枚举，成员是 `X.A` 这种对象，**不能当整数用**，也不能和 int 比较相等。
+- `class X(enum.IntEnum)`：成员**同时是 `int` 的实例**，可以当整数用、能和整数比较/运算。
+
+```python
+import enum
+
+class Color(enum.Enum):
+    RED = 1
+
+class Status(enum.IntEnum):
+    OK = 0
+    FAIL = 1
+
+Status.OK == 0          # True   ← 能和 int 比
+Status.OK + 1           # 1      ← 能当整数运算（IntEnum 是 int 子类）
+int(Status.FAIL)        # 1
+"值=%d" % Status.OK     # "值=0"
+
+Color.RED == 1          # False  ← 普通 Enum 不等于 1
+Color.RED.value         # 1，但要 .value 才拿到数字
+```
+
+### 15.3 这里为什么用 `IntEnum`
+
+`StdfField` 的数值是**要和外部对齐的 STDF 字段码**（0/100/200/508…，与 `Datalog.h`、数据库列一一对应）。用 `IntEnum` 的好处：
+
+1. **语义清晰**：`StdfField.MIR_LOT_ID` 比裸数字 `208` 可读，IDE 能补全。
+2. **能当整数传递/比较**：和 pyodbc、底层库、`Datalog.h` 的 int 常量直接互通，无需 `.value` 转换；`StdfField.MIR_LOT_ID == 208` 成立。
+3. **可哈希、可作键**：表现得像 int，能直接放进以 int 为键的映射/字典。
+4. **仍是枚举**：保留 `.name`、`.value`、可迭代、`StdfField(208)` 反查等特性。
+
+### 15.4 易错点
+
+- `IntEnum` 成员与普通 int **可互相判等**（`Status.OK == 0` 为 True），方便但要注意别把枚举和无关 int 混比造成误判；
+- 需要**位组合**（按位或）时用 `enum.IntFlag` 更合适，而不是 `IntEnum`；
+- 普通 `Enum` 要拿数字必须写 `.value`，别直接当 int 用。
+
+一句话：**`Enum` 只是“一组命名常量”；`IntEnum` 额外保证“成员就是 int”**。这里因为字段码本质是整数且要和 C/数据库对齐，所以选 `IntEnum`。
+
+---
