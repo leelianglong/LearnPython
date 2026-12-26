@@ -396,3 +396,99 @@ class Rect:
     def __post_init__(self):
         self.area = self.w * self.h
 ```
+
+---
+
+### 14.6 常见误解：`@dataclass` 的 `__init__` 没有参数？属性多就不能用？
+
+两个都**不对**，正好相反。`@dataclass` 恰恰是**为“多个属性的数据类”自动生成带参数的 `__init__`**。
+
+#### `__init__` 是会带参数的
+
+`@dataclass` 会**按字段声明顺序**自动生成这样的 `__init__`：
+
+```python
+@dataclass
+class Parameter:
+    index: int
+    name: str
+    fmt: str
+    low: Optional[float]
+    high: Optional[float]
+    unit: str
+```
+
+等价于手写：
+
+```python
+class Parameter:
+    def __init__(self, index, name, fmt, low, high, unit):
+        self.index = index
+        self.name = name
+        self.fmt = fmt
+        self.low = low
+        self.high = high
+        self.unit = unit
+```
+
+所以调用时要传这些字段：
+
+```python
+p = Parameter(1, "孔位", "0.0", 0.0, 0.0, "")   # 位置参数
+p = Parameter(index=1, name="孔位", fmt="0.0", low=0.0, high=0.0, unit="")  # 关键字
+```
+
+> 易混点：一个**没有任何 `__init__`** 的裸类用的是 `object.__init__`，确实不收参数、也不赋属性。`@dataclass` 就是为了省掉手写上面那段 `__init__`。
+
+#### 多个属性正是 dataclass 的用武之地
+
+`@dataclass` 天生就是给“一堆属性”的类用的，会自动生成 `__init__`（带全部字段）、`__repr__`、`__eq__`。项目里的 `DatalogDocument`（4 个属性）、`Parameter`（6 个属性）都用 `@dataclass`，正说明**属性多才更该用**。
+
+#### 配套规则
+
+1. **有默认值的字段必须排在无默认值字段后面**：
+   ```python
+   @dataclass
+   class A:
+       x: int = 0
+       y: int          # ❌ TypeError: non-default argument 'y' follows default
+   ```
+2. **可变默认值必须用 `field(default_factory=...)`**，不能直接 `= []`：
+   ```python
+   @dataclass
+   class Dut:
+       sub_units: List[SubUnit] = field(default_factory=list)  # ✅
+   ```
+3. 想关掉自动生成可写 `@dataclass(init=False, repr=False)`，但**默认是生成**的。
+4. `@dataclass` 生成的 `__init__` **参数就是字段本身**，不是“无参”。
+
+一句话：`@dataclass` = 自动写好“带全部字段参数的 `__init__` + repr + eq”，**属性越多越该用**。
+
+---
+
+### 14.7 手写 `__repr__`：不是“原样打印”，是模板填空
+
+```python
+def __repr__(self):
+    return f"Parameter({self.name}, fmt={self.fmt_str}, unit={self.unit}, low={self.low}, high={self.high})"
+```
+
+它**不是**把源码原样打出来，而是“**固定文字 + 属性值填空**”拼成一个字符串返回：
+
+- **字面部分原样保留**：`Parameter(`、`, fmt=`、`, unit=`、`, low=`、`, high=`、`)` 是固定文本；
+- **花括号 `{...}` 会被替换**：`{self.name}`、`{self.fmt_str}`、`{self.unit}`、`{self.low}`、`{self.high}` 在调用时换成对象当时的属性值。
+
+例如 `name="孔位"、fmt_str="0.0"、unit=""、low=0.0、high=0.0` 时：
+
+```python
+print(p)          # 或 repr(p)，或交互环境里直接敲 p
+# 输出：Parameter(孔位, fmt=0.0, unit=, low=0.0, high=0.0)
+```
+
+要点：
+
+1. `__repr__` 只是**返回字符串**，本身不打印；触发它的是 `print(obj)`、`repr(obj)`、`f"{obj!r}"` 以及交互式环境显示对象时。
+2. 与 `@dataclass` 自动生成的 repr **不同**：自动版带引号、带字段名（`Parameter(name='孔位', ...)`）；这个手写版**字符串不加引号**，`name` 也没有 `name=` 前缀，只是裸放 `{self.name}`。
+3. 所以“原样打印”只在**字面骨架**层面成立；括号里的**具体值会随对象变化**。
+
+---
